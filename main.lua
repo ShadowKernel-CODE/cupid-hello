@@ -1,20 +1,20 @@
 local player = {
-    x = 400, y = 300, radius = 14, speed = 265, dashSpeed = 880,
-    dashTime = 0, graceTime = 0, dashCooldown = 0, baseCooldown = 0.62,
-    magnetRadius = 120, shield = 0, dirX = 1, dirY = 0,
-    orbs = 0, orbAngle = 0
+    x = 400, y = 300, radius = 14, speed = 260, dashSpeed = 840,
+    dashTime = 0, graceTime = 0, dashCooldown = 0, baseCooldown = 0.65,
+    magnetRadius = 115, shield = 0, dirX = 1, dirY = 0,
+    charge = 0, charging = false, maxCharge = 0.75
 }
 
-local enemies, bullets, coins, powerups, sparks, rings, ghosts, popups, stars = {}, {}, {}, {}, {}, {}, {}, {}, {}
+local enemies, bullets, coins, powerups, sparks, rings, ghosts, popups, telegraphs = {}, {}, {}, {}, {}, {}, {}, {}, {}
 local boss = nil
 local nextBossScore = 50
 local ally, allySpawnTimer, allyTextTimer = nil, 15, 0
 local score, highScore, coinCount, combo, comboTimer = 0, 0, 0, 1, 0
-local streak, streakTimer = 0, 0
-local shake, hitstop, flashAlpha, spawnTimer, upgradeLevel = 0, 0, 0, 1.3, 0
+local shake, hitstop, spawnTimer, upgradeLevel, activeSfx = 0, 0, 1.4, 0, 0
 local overdriveTimer, slowMoTimer, doubleCoinTimer = 0, 0, 0
 local state = "title" -- "title", "play", "pause", "gameover"
-local costs = { shield = 5, upgrade = 8, nova = 6, orb = 10 }
+local costs = { shield = 5, upgrade = 8, nova = 6, emp = 7 }
+local shopRects = {}
 local sfx = {}
 
 local function loadSave()
@@ -40,9 +40,8 @@ local function makeSound(duration, waveFn)
 end
 
 local function initAudio()
-    sfx.dash = makeSound(0.14, function(t, p) return math.sin(2 * math.pi * (460 - p * 320) * t) * (1 - p) * 0.35 end)
-    sfx.kill = makeSound(0.18, function(t, p) return ((math.random() * 2 - 1) * 0.4 + math.sin(2 * math.pi * (200 - p * 140) * t) * 0.6) * (1 - p) * 0.5 end)
-    sfx.parry = makeSound(0.16, function(t, p) return math.sin(2 * math.pi * (900 + p * 700) * t) * (1 - p) * 0.45 end)
+    sfx.dash = makeSound(0.14, function(t, p) return math.sin(2 * math.pi * (440 - p * 310) * t) * (1 - p) * 0.35 end)
+    sfx.kill = makeSound(0.18, function(t, p) return ((math.random() * 2 - 1) * 0.4 + math.sin(2 * math.pi * (190 - p * 130) * t) * 0.6) * (1 - p) * 0.5 end)
     sfx.coin = makeSound(0.15, function(t, p) return math.sin(2 * math.pi * (p < 0.4 and 987 or 1318) * t) * (1 - p) * 0.32 end)
     sfx.powerup = makeSound(0.25, function(t, p) return math.sin(2 * math.pi * (520 + p * 660) * t) * (1 - p) * 0.4 end)
     sfx.buy = makeSound(0.22, function(t, p) return math.sin(2 * math.pi * (p < 0.5 and 523 or 784) * t) * (1 - p) * 0.4 end)
@@ -53,28 +52,18 @@ local function initAudio()
 end
 
 local function playSfx(sound, pitch)
-    local clone = sound:clone()
+    if not sound or activeSfx >= 12 then return end
+    local ok, clone = pcall(function() return sound:clone() end)
+    if not ok or not clone then return end
+    activeSfx = activeSfx + 1
     clone:setPitch(pitch or 1)
     clone:play()
+    if activeSfx > 8 then activeSfx = activeSfx - 1 end
 end
 
 local function distSq(x1, y1, x2, y2)
     local dx, dy = x2 - x1, y2 - y1
     return dx * dx + dy * dy
-end
-
-local function initStars()
-    local w, h = love.graphics.getDimensions()
-    stars = {}
-    for _ = 1, 55 do
-        table.insert(stars, {
-            x = math.random(0, w),
-            y = math.random(0, h),
-            spd = math.random(12, 42),
-            size = math.random() * 1.8 + 0.6,
-            alpha = math.random() * 0.35 + 0.1
-        })
-    end
 end
 
 local function addScore(pts)
@@ -87,14 +76,8 @@ end
 
 local function spawnBurst(x, y, color, count)
     for _ = 1, count do
-        local a, spd = math.random() * math.pi * 2, math.random(70, 320)
-        table.insert(sparks, {
-            x = x, y = y,
-            vx = math.cos(a) * spd, vy = math.sin(a) * spd,
-            life = math.random() * 0.35 + 0.15,
-            maxLife = 0.5,
-            color = color
-        })
+        local a, spd = math.random() * math.pi * 2, math.random(70, 300)
+        table.insert(sparks, { x = x, y = y, vx = math.cos(a) * spd, vy = math.sin(a) * spd, life = math.random() * 0.35 + 0.15, color = color })
     end
 end
 
@@ -124,21 +107,41 @@ local function spawnBoss()
     local maxHp = 5 + tier * 2
     boss = {
         x = w / 2, y = -45, targetY = 115,
-        radius = 34, hp = maxHp, maxHp = maxHp,
-        speed = 95 + tier * 12, dir = 1,
-        fireTimer = 1.5, hitCooldown = 0, angle = 0, phase = 1
+        radius = 32, hp = maxHp, maxHp = maxHp,
+        speed = 95 + tier * 10, dir = 1,
+        fireTimer = 1.6, hitCooldown = 0, angle = 0, enraged = false
     }
-    nextBossScore = nextBossScore + 55
-    shake = 14
-    flashAlpha = 0.35
+    nextBossScore = nextBossScore + 50
+    shake = 12
     playSfx(sfx.ally, 0.65)
-    spawnRing(w / 2, 115, 210, {1, 0.25, 0.35})
-    spawnPopup(w / 2 - 50, 145, "CORE WARDEN ARRIVES!", {1, 0.3, 0.4})
+    spawnRing(w / 2, 115, 180, {1, 0.25, 0.35})
+    spawnPopup(w / 2 - 45, 145, "BOSS INCOMING!", {1, 0.3, 0.4})
+end
+
+local function damageBoss(amount, radiusBonus)
+    if not boss or boss.hitCooldown > 0 then return false end
+    boss.hp = boss.hp - (amount or 1)
+    boss.hitCooldown = 0.35
+    hitstop = 0.035
+    shake = 13 + (radiusBonus or 0)
+    playSfx(sfx.bossHit, 1)
+    spawnBurst(boss.x, boss.y, {1, 0.3, 0.45}, 24)
+    spawnPopup(boss.x, boss.y - 25, "-" .. (amount or 1) .. " HP", {1, 0.4, 0.4})
+    if boss.hp <= 0 then
+        addScore(20)
+        for _ = 1, 8 do spawnCoin(boss.x, boss.y) end
+        spawnRing(boss.x, boss.y, 220, {1, 0.85, 0.2})
+        spawnPopup(boss.x - 35, boss.y, "BOSS DEFEATED +20!", {1, 0.9, 0.3})
+        bullets = {}
+        boss = nil
+        return true
+    end
+    return false
 end
 
 local function destroyEnemy(index, byAlly)
     local e = enemies[index]
-    local basePts = (e.kind == "charger" and 2) or (e.kind == "splitter" and 3) or (e.kind == "sniper" and 3) or 1
+    local basePts = (e.kind == "charger" and 2) or (e.kind == "orbiter" and 3) or (e.kind == "splitter" and 3) or 1
     local pts = basePts * combo
     addScore(pts)
 
@@ -147,32 +150,19 @@ local function destroyEnemy(index, byAlly)
     shake = byAlly and 5 or 9
 
     if not byAlly then
-        streak = streak + 1
-        streakTimer = 1.6
         hitstop = 0.024
-        player.dashCooldown = math.min(player.dashCooldown, 0.05)
-
-        if streak == 2 then
-            addScore(2)
-            spawnPopup(e.x, e.y - 28, "DOUBLE! +2", {1, 0.9, 0.3})
-        elseif streak == 3 then
-            addScore(4)
-            spawnPopup(e.x, e.y - 28, "TRIPLE! +4", {1, 0.65, 0.2})
-        elseif streak >= 4 then
-            addScore(6)
-            spawnPopup(e.x, e.y - 28, "RAMPAGE! +6", {1, 0.3, 0.9})
-        end
+        player.dashCooldown = math.min(player.dashCooldown, 0.07)
     end
 
-    playSfx(sfx.kill, 0.88 + (combo * 0.06))
+    playSfx(sfx.kill, 0.9 + (combo * 0.06))
 
     local burstColor = {1, 0.35, 0.45}
     if e.kind == "charger" then burstColor = {0.85, 0.35, 1}
     elseif e.kind == "splitter" then burstColor = {0.2, 0.95, 0.75}
-    elseif e.kind == "sniper" then burstColor = {1, 0.6, 0.15}
+    elseif e.kind == "orbiter" then burstColor = {1, 0.65, 0.15}
     elseif e.kind == "mini" then burstColor = {0.4, 1, 0.85} end
 
-    spawnBurst(e.x, e.y, burstColor, 20)
+    spawnBurst(e.x, e.y, burstColor, 18)
     spawnPopup(e.x, e.y - 10, "+" .. pts, {0.4, 1, 0.9})
 
     if e.kind == "splitter" then
@@ -180,12 +170,12 @@ local function destroyEnemy(index, byAlly)
             local ang = math.atan2(e.y - player.y, e.x - player.x) + (side * 1.1)
             table.insert(enemies, {
                 kind = "mini", x = e.x + math.cos(ang) * 14, y = e.y + math.sin(ang) * 14,
-                radius = 8, speed = 195 + (score * 0.42)
+                radius = 8, speed = 195 + (score * 0.45)
             })
         end
     end
 
-    local drops = (e.kind == "charger" or e.kind == "splitter" or e.kind == "sniper") and 2 or 1
+    local drops = (e.kind == "charger" or e.kind == "splitter" or e.kind == "orbiter") and 2 or 1
     for _ = 1, drops do spawnCoin(e.x, e.y) end
     maybeSpawnPowerup(e.x, e.y)
     table.remove(enemies, index)
@@ -201,90 +191,198 @@ local function spawnEnemy()
     else x, y = -20, math.random(0, h) end
 
     local roll = math.random()
-    if score >= 25 and roll < 0.18 then
-        table.insert(enemies, { kind = "splitter", x = x, y = y, radius = 16, speed = 85 + (score * 0.25), spin = 0 })
-    elseif score >= 15 and roll < 0.34 then
-        table.insert(enemies, { kind = "sniper", x = x, y = y, radius = 13, speed = 75, state = "move", timer = 1.6, angle = 0 })
-    elseif score >= 8 and roll < 0.54 then
-        table.insert(enemies, { kind = "charger", x = x, y = y, radius = 13, speed = 112, state = "stalk", timer = math.random() * 1.1 + 0.8, angle = 0 })
+    if score >= 35 and roll < 0.18 then
+        local orbitAngle = math.atan2(y - h / 2, x - w / 2)
+        table.insert(enemies, {
+            kind = "orbiter", x = x, y = y, radius = 14,
+            orbitAngle = orbitAngle, orbitRadius = math.random(140, 230),
+            orbitSpeed = (math.random() < 0.5 and -1 or 1) * 1.35,
+            fireTimer = 1.9, telegraph = 0
+        })
+    elseif score >= 25 and roll < 0.36 then
+        table.insert(enemies, { kind = "splitter", x = x, y = y, radius = 16, speed = 85 + (score * 0.28), spin = 0 })
+    elseif score >= 10 and roll < 0.58 then
+        table.insert(enemies, { kind = "charger", x = x, y = y, radius = 13, speed = 110, state = "stalk", timer = math.random() * 1.1 + 0.8, angle = 0 })
     else
-        table.insert(enemies, { kind = "chaser", x = x, y = y, radius = 12, speed = math.random(105, 155) + (score * 0.65) })
+        table.insert(enemies, { kind = "chaser", x = x, y = y, radius = 12, speed = math.random(105, 155) + (score * 0.7) })
     end
 end
 
 local function spawnAlly()
-    ally = { x = player.x + 30, y = player.y, radius = 11, speed = 360, life = 30 }
+    ally = { x = player.x + 30, y = player.y, radius = 11, speed = 350, life = 30 }
     allyTextTimer = 3
     playSfx(sfx.ally, 1)
     spawnBurst(ally.x, ally.y, {0.2, 0.6, 1}, 22)
     spawnRing(ally.x, ally.y, 70, {0.2, 0.6, 1})
 end
 
-local function triggerDash()
+local function isCtrlDown()
+    return love.keyboard.isDown("lctrl", "rctrl")
+end
+
+local function triggerDash(chargeRatio)
     if player.dashCooldown > 0 then return end
-    player.dashTime = 0.16
-    player.graceTime = 0.25
+    chargeRatio = math.max(0, math.min(1, chargeRatio or 0))
+    local isSlam = chargeRatio > 0
+
+    player.dashTime = 0.16 + chargeRatio * 0.08
+    player.graceTime = 0.24 + chargeRatio * 0.12
     player.dashCooldown = (overdriveTimer > 0) and 0.08 or player.baseCooldown
-    shake = 4.5
-    playSfx(sfx.dash, 0.95 + math.random() * 0.15)
-    spawnBurst(player.x, player.y, {0.4, 0.9, 1}, 12)
+    shake = 4 + chargeRatio * 7
+    playSfx(sfx.dash, 0.95 + chargeRatio * 0.25)
+    spawnBurst(player.x, player.y, {0.4, 0.9, 1}, 10 + math.floor(chargeRatio * 12))
+
+    if isSlam then
+        local slamRadius = 95 + chargeRatio * 95
+        spawnRing(player.x, player.y, slamRadius, {0.35, 1, 0.95})
+        spawnPopup(player.x, player.y - 24, "PULSE SLAM!", {0.35, 1, 0.95})
+
+        local hits = 0
+        for i = #enemies, 1, -1 do
+            if distSq(player.x, player.y, enemies[i].x, enemies[i].y) <= slamRadius * slamRadius then
+                destroyEnemy(i, false)
+                hits = hits + 1
+            end
+        end
+
+        for i = #bullets, 1, -1 do
+            local b = bullets[i]
+            local br = slamRadius + b.radius
+            if distSq(player.x, player.y, b.x, b.y) <= br * br then
+                spawnBurst(b.x, b.y, {0.4, 1, 1}, 5)
+                table.remove(bullets, i)
+            end
+        end
+
+        if boss then
+            local bossR = slamRadius + boss.radius
+            if distSq(player.x, player.y, boss.x, boss.y) <= bossR * bossR then
+                local dmg = (chargeRatio >= 0.75) and 2 or 1
+                damageBoss(dmg, 4)
+                hits = hits + 1
+            end
+        end
+
+        if hits >= 2 then
+            addScore(hits * 2)
+            spawnPopup(player.x, player.y - 42, "MULTI x" .. hits .. "!", {1, 0.85, 0.2})
+        end
+    end
 end
 
 local function triggerNova()
     coinCount = coinCount - costs.nova
     costs.nova = costs.nova + 2
-    shake, hitstop, flashAlpha = 15, 0.03, 0.45
+    shake, hitstop = 14, 0.03
     playSfx(sfx.buy, 1.2)
-    spawnRing(player.x, player.y, 260, {1, 0.85, 0.2})
-    spawnPopup(player.x - 20, player.y - 24, "NOVA BLAST!", {1, 0.9, 0.3})
+    spawnRing(player.x, player.y, 240, {1, 0.85, 0.2})
+    spawnPopup(player.x, player.y - 22, "NOVA BLAST!", {1, 0.9, 0.3})
     bullets = {}
     for i = #enemies, 1, -1 do
-        if distSq(player.x, player.y, enemies[i].x, enemies[i].y) <= 260 * 260 then
+        if distSq(player.x, player.y, enemies[i].x, enemies[i].y) <= 240 * 240 then
             destroyEnemy(i, false)
         end
+    end
+    if boss and distSq(player.x, player.y, boss.x, boss.y) <= (240 + boss.radius) ^ 2 then
+        damageBoss(2, 6)
+    end
+end
+
+local function triggerEmp()
+    coinCount = coinCount - costs.emp
+    costs.emp = costs.emp + 3
+    slowMoTimer = math.max(slowMoTimer, 4.5)
+    bullets = {}
+    shake = 10
+    playSfx(sfx.powerup, 0.85)
+    spawnRing(player.x, player.y, 260, {0.75, 0.45, 1})
+    spawnPopup(player.x, player.y - 22, "EMP CLEAR!", {0.75, 0.45, 1})
+end
+
+local function buyUpgrade(slot)
+    if slot == 1 and coinCount >= costs.shield and player.shield < 2 then
+        coinCount = coinCount - costs.shield
+        player.shield = player.shield + 1
+        costs.shield = costs.shield + 3
+        playSfx(sfx.buy, 1)
+        spawnRing(player.x, player.y, 45, {0.3, 0.85, 1})
+        spawnPopup(player.x, player.y - 20, "+1 SHIELD", {0.3, 0.9, 1})
+    elseif slot == 2 and coinCount >= costs.upgrade and upgradeLevel < 4 then
+        coinCount = coinCount - costs.upgrade
+        upgradeLevel = upgradeLevel + 1
+        costs.upgrade = costs.upgrade + 5
+        player.baseCooldown = math.max(0.32, player.baseCooldown - 0.08)
+        player.magnetRadius = player.magnetRadius + 45
+        playSfx(sfx.buy, 1.1)
+        spawnRing(player.x, player.y, 55, {0.4, 1, 0.6})
+        spawnPopup(player.x, player.y - 20, "DASH & MAGNET UP!", {0.4, 1, 0.6})
+    elseif slot == 3 and coinCount >= costs.nova then
+        triggerNova()
+    elseif slot == 4 and coinCount >= costs.emp then
+        triggerEmp()
     end
 end
 
 local function damagePlayer(sourceIndex)
     if player.shield > 0 then
         player.shield = player.shield - 1
-        player.graceTime = 0.6
+        player.graceTime = 0.55
         shake = 12
-        flashAlpha = 0.3
         playSfx(sfx.shieldBreak, 1)
-        spawnRing(player.x, player.y, 130, {0.3, 0.85, 1})
-        spawnPopup(player.x - 20, player.y - 20, "SHIELD SAVED!", {0.3, 0.9, 1})
+        spawnRing(player.x, player.y, 120, {0.3, 0.85, 1})
+        spawnPopup(player.x, player.y - 18, "SHIELD SAVED!", {0.3, 0.9, 1})
         if sourceIndex then destroyEnemy(sourceIndex, false) end
     else
-        state, shake, flashAlpha = "gameover", 18, 0.55
+        state, shake = "gameover", 16
         playSfx(sfx.die, 1)
-        spawnBurst(player.x, player.y, {1, 1, 1}, 40)
+        spawnBurst(player.x, player.y, {1, 1, 1}, 35)
     end
 end
 
 local function resetGame()
     local w, h = love.graphics.getDimensions()
     player.x, player.y = w / 2, h / 2
+    player.dirX, player.dirY = 1, 0
     player.dashTime, player.graceTime, player.dashCooldown = 0, 0, 0
-    player.baseCooldown, player.magnetRadius, player.shield, player.orbs = 0.62, 120, 0, 0
-    enemies, bullets, coins, powerups, sparks, rings, ghosts, popups = {}, {}, {}, {}, {}, {}, {}, {}
+    player.charge, player.charging = 0, false
+    player.baseCooldown, player.magnetRadius, player.shield = 0.65, 115, 0
+    enemies, bullets, coins, powerups, sparks, rings, ghosts, popups, telegraphs = {}, {}, {}, {}, {}, {}, {}, {}, {}
     boss, nextBossScore = nil, 50
     ally, allySpawnTimer, allyTextTimer = nil, 15, 0
-    score, coinCount, combo, comboTimer, streak, streakTimer = 0, 0, 1, 0, 0, 0
-    shake, hitstop, flashAlpha, spawnTimer, upgradeLevel = 0, 0, 0, 1.3, 0
+    score, coinCount, combo, comboTimer = 0, 0, 1, 0
+    shake, hitstop, spawnTimer, upgradeLevel = 0, 0, 1.4, 0
     overdriveTimer, slowMoTimer, doubleCoinTimer = 0, 0, 0
-    costs = { shield = 5, upgrade = 8, nova = 6, orb = 10 }
+    costs = { shield = 5, upgrade = 8, nova = 6, emp = 7 }
     state = "play"
 end
 
+local function pointInRect(x, y, r)
+    return r and x >= r.x and x <= r.x + r.w and y >= r.y and y <= r.y + r.h
+end
+
 function love.load()
-    love.window.setTitle("Pulse Dash — Overcharged")
+    love.window.setTitle("Pulse Dash")
     math.randomseed(os.time())
     loadSave()
     initAudio()
-    initStars()
     local w, h = love.graphics.getDimensions()
     player.x, player.y = w / 2, h / 2
+end
+
+function love.mousepressed(x, y, button)
+    if button ~= 1 then return end
+    if state == "title" or state == "gameover" then
+        resetGame()
+        return
+    end
+    if state == "play" then
+        for slot = 1, 4 do
+            if pointInRect(x, y, shopRects[slot]) then
+                buyUpgrade(slot)
+                return
+            end
+        end
+    end
 end
 
 function love.keypressed(key)
@@ -301,44 +399,35 @@ function love.keypressed(key)
 
     if state ~= "play" then return end
 
-    if key == "space" then
-        triggerDash()
-    elseif key == "1" and coinCount >= costs.shield and player.shield < 2 then
-        coinCount = coinCount - costs.shield
-        player.shield = player.shield + 1
-        costs.shield = costs.shield + 3
-        playSfx(sfx.buy, 1)
-        spawnRing(player.x, player.y, 45, {0.3, 0.85, 1})
-        spawnPopup(player.x - 16, player.y - 20, "+1 SHIELD", {0.3, 0.9, 1})
-    elseif key == "2" and coinCount >= costs.upgrade and upgradeLevel < 4 then
-        coinCount = coinCount - costs.upgrade
-        upgradeLevel = upgradeLevel + 1
-        costs.upgrade = costs.upgrade + 5
-        player.baseCooldown = math.max(0.28, player.baseCooldown - 0.08)
-        player.magnetRadius = player.magnetRadius + 45
-        playSfx(sfx.buy, 1.1)
-        spawnRing(player.x, player.y, 55, {0.4, 1, 0.6})
-        spawnPopup(player.x - 24, player.y - 20, "DASH & MAGNET UP!", {0.4, 1, 0.6})
-    elseif key == "3" and coinCount >= costs.nova then
-        triggerNova()
-    elseif key == "4" and coinCount >= costs.orb and player.orbs < 3 then
-        coinCount = coinCount - costs.orb
-        player.orbs = player.orbs + 1
-        costs.orb = costs.orb + 6
-        playSfx(sfx.buy, 1.25)
-        spawnRing(player.x, player.y, 60, {1, 0.45, 0.95})
-        spawnPopup(player.x - 20, player.y - 20, "+1 BLADE ORB!", {1, 0.45, 0.95})
+    if key == "space" and player.dashCooldown <= 0 then
+        if isCtrlDown() then
+            player.charging = true
+            player.charge = 0.25
+        else
+            triggerDash(0)
+        end
+    elseif key == "1" then buyUpgrade(1)
+    elseif key == "2" then buyUpgrade(2)
+    elseif key == "3" then buyUpgrade(3)
+    elseif key == "4" then buyUpgrade(4)
+    end
+end
+
+function love.keyreleased(key)
+    if key == "space" and state == "play" and player.charging then
+        local ratio = math.max(0.35, player.charge / player.maxCharge)
+        player.charging = false
+        player.charge = 0
+        triggerDash(ratio)
+    elseif (key == "lctrl" or key == "rctrl") and state == "play" and player.charging then
+        local ratio = math.max(0.35, player.charge / player.maxCharge)
+        player.charging = false
+        player.charge = 0
+        triggerDash(ratio)
     end
 end
 
 function love.update(dt)
-    local w, h = love.graphics.getDimensions()
-    for _, st in ipairs(stars) do
-        st.y = st.y + st.spd * (slowMoTimer > 0 and 0.4 or 1) * dt
-        if st.y > h then st.y = -4; st.x = math.random(0, w) end
-    end
-
-    if flashAlpha > 0 then flashAlpha = math.max(0, flashAlpha - dt * 1.8) end
     if state ~= "play" then return end
 
     if shake > 0 then shake = math.max(0, shake - dt * 26) end
@@ -346,10 +435,6 @@ function love.update(dt)
     if overdriveTimer > 0 then overdriveTimer = math.max(0, overdriveTimer - dt) end
     if slowMoTimer > 0 then slowMoTimer = math.max(0, slowMoTimer - dt) end
     if doubleCoinTimer > 0 then doubleCoinTimer = math.max(0, doubleCoinTimer - dt) end
-    if streakTimer > 0 then
-        streakTimer = streakTimer - dt
-        if streakTimer <= 0 then streak = 0 end
-    end
     if hitstop > 0 then hitstop = hitstop - dt; return end
 
     local enemyDt = (slowMoTimer > 0) and (dt * 0.45) or dt
@@ -357,7 +442,6 @@ function love.update(dt)
     for i = #sparks, 1, -1 do
         local s = sparks[i]
         s.x, s.y, s.life = s.x + s.vx * dt, s.y + s.vy * dt, s.life - dt
-        s.vx, s.vy = s.vx * 0.96, s.vy * 0.96
         if s.life <= 0 then table.remove(sparks, i) end
     end
     for i = #rings, 1, -1 do
@@ -375,12 +459,17 @@ function love.update(dt)
         p.y, p.life = p.y - 36 * dt, p.life - dt
         if p.life <= 0 then table.remove(popups, i) end
     end
+    for i = #telegraphs, 1, -1 do
+        telegraphs[i].life = telegraphs[i].life - dt
+        if telegraphs[i].life <= 0 then table.remove(telegraphs, i) end
+    end
 
     if comboTimer > 0 then
         comboTimer = comboTimer - dt
         if comboTimer <= 0 then combo = 1 end
     end
 
+    -- Keyboard Movement & Facing
     local ix, iy = 0, 0
     if love.keyboard.isDown("w", "up") then iy = iy - 1 end
     if love.keyboard.isDown("s", "down") then iy = iy + 1 end
@@ -398,41 +487,24 @@ function love.update(dt)
 
     if player.dashCooldown > 0 then player.dashCooldown = player.dashCooldown - dt end
     if player.graceTime > 0 then player.graceTime = player.graceTime - dt end
+    if player.charging then
+        player.charge = math.min(player.maxCharge, player.charge + dt)
+    end
 
+    local w, h = love.graphics.getDimensions()
+    local speedMult = player.charging and 0.55 or 1
     if player.dashTime > 0 then
         player.dashTime = player.dashTime - dt
         player.x = player.x + player.dirX * player.dashSpeed * dt
         player.y = player.y + player.dirY * player.dashSpeed * dt
-        table.insert(ghosts, { x = player.x, y = player.y, alpha = 0.65 })
+        table.insert(ghosts, { x = player.x, y = player.y, alpha = 0.6 })
     elseif moveX ~= 0 or moveY ~= 0 then
-        player.x = player.x + moveX * player.speed * dt
-        player.y = player.y + moveY * player.speed * dt
+        player.x = player.x + moveX * player.speed * speedMult * dt
+        player.y = player.y + moveY * player.speed * speedMult * dt
     end
 
     player.x = math.max(player.radius, math.min(w - player.radius, player.x))
     player.y = math.max(player.radius, math.min(h - player.radius, player.y))
-
-    -- Orbiting Plasma Blades
-    if player.orbs > 0 then
-        player.orbAngle = player.orbAngle + dt * 3.8
-        for o = 1, player.orbs do
-            local ang = player.orbAngle + (o / player.orbs) * math.pi * 2
-            local ox = player.x + math.cos(ang) * 48
-            local oy = player.y + math.sin(ang) * 48
-            for i = #enemies, 1, -1 do
-                if distSq(ox, oy, enemies[i].x, enemies[i].y) < (enemies[i].radius + 9) ^ 2 then
-                    destroyEnemy(i, false)
-                end
-            end
-            for i = #bullets, 1, -1 do
-                local b = bullets[i]
-                if not b.friendly and distSq(ox, oy, b.x, b.y) < (b.radius + 9) ^ 2 then
-                    spawnBurst(b.x, b.y, {1, 0.45, 0.95}, 6)
-                    table.remove(bullets, i)
-                end
-            end
-        end
-    end
 
     -- Coins
     local magSq = player.magnetRadius * player.magnetRadius
@@ -444,7 +516,7 @@ function love.update(dt)
         local dSq = distSq(player.x, player.y, c.x, c.y)
         if dSq < magSq then
             local ang = math.atan2(player.y - c.y, player.x - c.x)
-            c.x, c.y = c.x + math.cos(ang) * 390 * dt, c.y + math.sin(ang) * 390 * dt
+            c.x, c.y = c.x + math.cos(ang) * 370 * dt, c.y + math.sin(ang) * 370 * dt
         end
         local hitR = player.radius + c.radius + 4
         if dSq < hitR * hitR then
@@ -468,15 +540,15 @@ function love.update(dt)
                 overdriveTimer = 5
                 player.dashCooldown = 0
                 spawnRing(p.x, p.y, 75, {0.3, 0.95, 1})
-                spawnPopup(p.x - 16, p.y - 14, "OVERDRIVE! (5s)", {0.3, 0.95, 1})
+                spawnPopup(p.x, p.y - 14, "OVERDRIVE! (5s)", {0.3, 0.95, 1})
             elseif p.kind == "slowmo" then
                 slowMoTimer = 5
                 spawnRing(p.x, p.y, 75, {0.75, 0.45, 1})
-                spawnPopup(p.x - 16, p.y - 14, "CHRONO SLOW! (5s)", {0.75, 0.45, 1})
+                spawnPopup(p.x, p.y - 14, "CHRONO SLOW! (5s)", {0.75, 0.45, 1})
             elseif p.kind == "double" then
                 doubleCoinTimer = 8
                 spawnRing(p.x, p.y, 75, {1, 0.85, 0.2})
-                spawnPopup(p.x - 16, p.y - 14, "2X COINS! (8s)", {1, 0.85, 0.2})
+                spawnPopup(p.x, p.y - 14, "2X COINS! (8s)", {1, 0.85, 0.2})
             end
             table.remove(powerups, i)
         elseif p.life <= 0 then
@@ -515,126 +587,78 @@ function love.update(dt)
         end
     end
 
-    -- Boss Spawn & AI (Phase 2 below 50% HP)
+    -- Boss Spawn & AI
     if not boss and score >= nextBossScore then
         spawnBoss()
     end
 
     if boss then
-        if boss.hp <= boss.maxHp * 0.5 and boss.phase == 1 then
-            boss.phase = 2
-            boss.speed = boss.speed * 1.35
-            flashAlpha = 0.35
-            spawnPopup(boss.x - 28, boss.y - 36, "PHASE 2!", {1, 0.2, 0.5})
-            spawnRing(boss.x, boss.y, 160, {1, 0.2, 0.5})
+        local wasEnraged = boss.enraged
+        boss.enraged = boss.hp <= math.ceil(boss.maxHp * 0.5)
+        if boss.enraged and not wasEnraged then
+            spawnRing(boss.x, boss.y, 190, {1, 0.45, 0.15})
+            spawnPopup(boss.x - 40, boss.y - 40, "WARDEN ENRAGED!", {1, 0.5, 0.2})
         end
 
-        boss.angle = boss.angle + enemyDt * (boss.phase == 2 and 2.5 or 1.4)
+        local spdMult = boss.enraged and 1.45 or 1
+        boss.angle = boss.angle + enemyDt * (boss.enraged and 2.5 or 1.4)
         if boss.hitCooldown > 0 then boss.hitCooldown = boss.hitCooldown - dt end
         if boss.y < boss.targetY then
             boss.y = boss.y + 80 * dt
         else
-            boss.x = boss.x + boss.dir * boss.speed * enemyDt
+            boss.x = boss.x + boss.dir * boss.speed * spdMult * enemyDt
             if boss.x > w - 70 then boss.dir = -1 elseif boss.x < 70 then boss.dir = 1 end
         end
 
         boss.fireTimer = boss.fireTimer - enemyDt
         if boss.fireTimer <= 0 then
-            boss.fireTimer = (boss.phase == 2) and 1.45 or 2.0
-            local count = (boss.phase == 2) and 12 or 10
+            boss.fireTimer = boss.enraged and 1.35 or 2.1
+            local count = boss.enraged and 14 or 10
             for k = 1, count do
                 local a = boss.angle + (k / count) * math.pi * 2
-                local spd = (boss.phase == 2) and 215 or 185
-                table.insert(bullets, { x = boss.x, y = boss.y, vx = math.cos(a) * spd, vy = math.sin(a) * spd, radius = 6, friendly = false })
+                table.insert(bullets, { x = boss.x, y = boss.y, vx = math.cos(a) * 195, vy = math.sin(a) * 195, radius = 6 })
+            end
+            if boss.enraged then
+                local aimA = math.atan2(player.y - boss.y, player.x - boss.x)
+                table.insert(bullets, { x = boss.x, y = boss.y, vx = math.cos(aimA) * 260, vy = math.sin(aimA) * 260, radius = 7 })
             end
         end
 
         local hitR = player.radius + boss.radius
         if distSq(player.x, player.y, boss.x, boss.y) < hitR * hitR then
             if player.graceTime > 0 and boss.hitCooldown <= 0 then
-                boss.hp = boss.hp - 1
-                boss.hitCooldown = 0.35
-                hitstop = 0.032
-                shake = 13
-                flashAlpha = 0.25
                 player.dashCooldown = 0.08
-                playSfx(sfx.bossHit, 1)
-                spawnBurst(boss.x, boss.y, {1, 0.3, 0.45}, 24)
-                spawnPopup(boss.x, boss.y - 25, "-1 HP", {1, 0.4, 0.4})
-                if boss.hp <= 0 then
-                    addScore(25)
-                    for _ = 1, 9 do spawnCoin(boss.x, boss.y) end
-                    spawnRing(boss.x, boss.y, 240, {1, 0.85, 0.2})
-                    spawnPopup(boss.x - 45, boss.y, "WARDEN DEFEATED +25!", {1, 0.9, 0.3})
-                    bullets = {}
-                    boss = nil
-                end
+                damageBoss(1, 0)
             elseif boss.hitCooldown <= 0 and player.graceTime <= 0 then
                 damagePlayer(nil)
             end
         end
     end
 
-    -- Projectiles (with Dash Parry / Reflect!)
+    -- Boss Projectiles
     for i = #bullets, 1, -1 do
         local b = bullets[i]
-        local bDt = b.friendly and dt or enemyDt
-        b.x, b.y = b.x + b.vx * bDt, b.y + b.vy * bDt
-
-        if b.friendly then
-            if boss and distSq(b.x, b.y, boss.x, boss.y) < (boss.radius + b.radius) ^ 2 then
-                boss.hp = boss.hp - 1
-                boss.hitCooldown = 0.15
-                playSfx(sfx.bossHit, 1.2)
-                spawnBurst(b.x, b.y, {0.4, 1, 1}, 12)
-                spawnPopup(boss.x, boss.y - 20, "PARRY -1!", {0.4, 1, 1})
+        b.x, b.y = b.x + b.vx * enemyDt, b.y + b.vy * enemyDt
+        local hitR = player.radius + b.radius - 2
+        if distSq(player.x, player.y, b.x, b.y) < hitR * hitR then
+            if player.graceTime > 0 then
+                spawnBurst(b.x, b.y, {0.4, 1, 1}, 6)
                 table.remove(bullets, i)
-                if boss.hp <= 0 then
-                    addScore(25)
-                    for _ = 1, 9 do spawnCoin(boss.x, boss.y) end
-                    spawnRing(boss.x, boss.y, 240, {1, 0.85, 0.2})
-                    bullets = {}
-                    boss = nil
-                end
             else
-                local hitEnemy = false
-                for ei = #enemies, 1, -1 do
-                    if distSq(b.x, b.y, enemies[ei].x, enemies[ei].y) < (enemies[ei].radius + b.radius) ^ 2 then
-                        destroyEnemy(ei, false)
-                        hitEnemy = true
-                        break
-                    end
-                end
-                if hitEnemy or b.x < -30 or b.x > w + 30 or b.y < -30 or b.y > h + 30 then
-                    table.remove(bullets, i)
-                end
-            end
-        else
-            local hitR = player.radius + b.radius - 1
-            if distSq(player.x, player.y, b.x, b.y) < hitR * hitR then
-                if player.graceTime > 0 then
-                    b.friendly = true
-                    local ang = math.atan2(player.dirY, player.dirX)
-                    b.vx, b.vy = math.cos(ang) * 460, math.sin(ang) * 460
-                    playSfx(sfx.parry, 1)
-                    spawnBurst(b.x, b.y, {0.4, 1, 1}, 10)
-                    spawnPopup(player.x - 14, player.y - 18, "PARRY!", {0.4, 1, 1})
-                else
-                    table.remove(bullets, i)
-                    damagePlayer(nil)
-                end
-            elseif b.x < -30 or b.x > w + 30 or b.y < -30 or b.y > h + 30 then
                 table.remove(bullets, i)
+                damagePlayer(nil)
             end
+        elseif b.x < -30 or b.x > w + 30 or b.y < -30 or b.y > h + 30 then
+            table.remove(bullets, i)
         end
     end
 
     -- Regular Enemy Spawning
-    local maxEnemies = boss and 4 or math.min(13, 6 + math.floor(score / 16))
+    local maxEnemies = boss and 4 or math.min(13, 6 + math.floor(score / 18))
     spawnTimer = spawnTimer - enemyDt
     if spawnTimer <= 0 then
         if #enemies < maxEnemies then spawnEnemy() end
-        spawnTimer = math.max(1.0, 2.4 - (score * 0.015))
+        spawnTimer = math.max(1.0, 2.5 - (score * 0.015))
     end
 
     -- Enemy AI & Collisions
@@ -647,24 +671,19 @@ function love.update(dt)
             e.spin = e.spin + enemyDt * 2.5
             local ang = math.atan2(player.y - e.y, player.x - e.x)
             e.x, e.y = e.x + math.cos(ang) * e.speed * enemyDt, e.y + math.sin(ang) * e.speed * enemyDt
-        elseif e.kind == "sniper" then
-            e.timer = e.timer - enemyDt
-            e.angle = math.atan2(player.y - e.y, player.x - e.x)
-            if e.state == "move" then
-                local dSq = distSq(e.x, e.y, player.x, player.y)
-                if dSq > 260 * 260 then
-                    e.x, e.y = e.x + math.cos(e.angle) * e.speed * enemyDt, e.y + math.sin(e.angle) * e.speed * enemyDt
-                end
-                if e.timer <= 0 then e.state, e.timer = "aim", 0.9 end
-            elseif e.state == "aim" then
-                if e.timer <= 0 then
-                    table.insert(bullets, {
-                        x = e.x, y = e.y,
-                        vx = math.cos(e.angle) * 340, vy = math.sin(e.angle) * 340,
-                        radius = 5.5, friendly = false
-                    })
-                    e.state, e.timer = "move", 2.2
-                end
+        elseif e.kind == "orbiter" then
+            e.orbitAngle = e.orbitAngle + e.orbitSpeed * enemyDt
+            local tx = player.x + math.cos(e.orbitAngle) * e.orbitRadius
+            local ty = player.y + math.sin(e.orbitAngle) * e.orbitRadius
+            e.x = e.x + (tx - e.x) * math.min(1, enemyDt * 2.2)
+            e.y = e.y + (ty - e.y) * math.min(1, enemyDt * 2.2)
+            e.fireTimer = e.fireTimer - enemyDt
+            if e.fireTimer <= 0.45 and e.fireTimer > 0 then
+                table.insert(telegraphs, { x1 = e.x, y1 = e.y, x2 = player.x, y2 = player.y, life = 0.05 })
+            elseif e.fireTimer <= 0 then
+                e.fireTimer = 2.4
+                local ang = math.atan2(player.y - e.y, player.x - e.x)
+                table.insert(bullets, { x = e.x, y = e.y, vx = math.cos(ang) * 230, vy = math.sin(ang) * 230, radius = 5 })
             end
         elseif e.kind == "charger" then
             e.timer = e.timer - enemyDt
@@ -673,10 +692,12 @@ function love.update(dt)
                 e.x, e.y = e.x + math.cos(e.angle) * e.speed * enemyDt, e.y + math.sin(e.angle) * e.speed * enemyDt
                 if e.timer <= 0 then e.state, e.timer = "windup", 0.48 end
             elseif e.state == "windup" then
-                e.angle = math.atan2(player.y - e.y, player.x - e.x)
-                if e.timer <= 0 then e.state, e.timer = "lunge", 0.35 end
+                if e.timer <= 0 then
+                    e.angle = math.atan2(player.y - e.y, player.x - e.x)
+                    e.state, e.timer = "lunge", 0.35
+                end
             elseif e.state == "lunge" then
-                e.x, e.y = e.x + math.cos(e.angle) * 510 * enemyDt, e.y + math.sin(e.angle) * 510 * enemyDt
+                e.x, e.y = e.x + math.cos(e.angle) * 490 * enemyDt, e.y + math.sin(e.angle) * 490 * enemyDt
                 if e.timer <= 0 then e.state, e.timer = "stalk", 1.5 end
             end
         end
@@ -693,16 +714,10 @@ function love.update(dt)
 end
 
 function love.draw()
-    love.graphics.clear(slowMoTimer > 0 and {0.1, 0.07, 0.17} or {0.07, 0.08, 0.12})
+    love.graphics.clear(slowMoTimer > 0 and {0.1, 0.08, 0.16} or {0.09, 0.1, 0.13})
     local w, h = love.graphics.getDimensions()
     if shake > 0 and state == "play" then
         love.graphics.translate(math.random(-shake, shake), math.random(-shake, shake))
-    end
-
-    -- Drifting Starfield
-    for _, st in ipairs(stars) do
-        love.graphics.setColor(0.7, 0.85, 1, st.alpha)
-        love.graphics.circle("fill", st.x, st.y, st.size)
     end
 
     -- Arena Grid
@@ -710,13 +725,10 @@ function love.draw()
     for gx = 0, w, 60 do love.graphics.line(gx, 0, gx, h) end
     for gy = 0, h, 60 do love.graphics.line(0, gy, w, gy) end
 
-    -- Danger border pulse when no shield
-    if state == "play" and player.shield == 0 then
-        local pulse = (math.sin(love.timer.getTime() * 4) * 0.5 + 0.5) * 0.12
-        love.graphics.setColor(1, 0.2, 0.3, pulse)
-        love.graphics.setLineWidth(6)
-        love.graphics.rectangle("line", 3, 3, w - 6, h - 6)
-        love.graphics.setLineWidth(1)
+    -- Telegraph Lines
+    for _, t in ipairs(telegraphs) do
+        love.graphics.setColor(1, 0.6, 0.2, 0.45)
+        love.graphics.line(t.x1, t.y1, t.x2, t.y2)
     end
 
     -- Rings & Ghosts
@@ -746,7 +758,7 @@ function love.draw()
         local col = (p.kind == "overdrive" and {0.3, 0.95, 1}) or (p.kind == "slowmo" and {0.75, 0.45, 1}) or {1, 0.85, 0.2}
         local r = p.radius + math.sin(p.pulse) * 2
         love.graphics.setColor(col[1], col[2], col[3], 0.3)
-        love.graphics.circle("fill", p.x, p.y, r + 6)
+        love.graphics.circle("fill", p.x, p.y, r + 5)
         love.graphics.setColor(col)
         love.graphics.circle("fill", p.x, p.y, r)
         love.graphics.setColor(1, 1, 1)
@@ -761,26 +773,21 @@ function love.draw()
 
     -- Boss & Projectiles
     if boss then
-        love.graphics.setColor(boss.hitCooldown > 0 and {1, 1, 1} or (boss.phase == 2 and {1, 0.1, 0.45} or {1, 0.2, 0.35}))
+        love.graphics.setColor(boss.hitCooldown > 0 and {1, 1, 1} or (boss.enraged and {1, 0.45, 0.15} or {1, 0.2, 0.35}))
         love.graphics.push()
         love.graphics.translate(boss.x, boss.y)
         love.graphics.rotate(boss.angle)
         love.graphics.circle("fill", 0, 0, boss.radius, 8)
-        love.graphics.setColor(0.07, 0.08, 0.12)
+        love.graphics.setColor(0.09, 0.1, 0.13)
         love.graphics.circle("fill", 0, 0, boss.radius * 0.45, 8)
         love.graphics.pop()
     end
 
     for _, b in ipairs(bullets) do
-        if b.friendly then
-            love.graphics.setColor(0.3, 1, 1)
-            love.graphics.circle("fill", b.x, b.y, b.radius + 1)
-        else
-            love.graphics.setColor(1, 0.45, 0.25)
-            love.graphics.circle("fill", b.x, b.y, b.radius)
-            love.graphics.setColor(1, 0.9, 0.7)
-            love.graphics.circle("line", b.x, b.y, b.radius)
-        end
+        love.graphics.setColor(1, 0.45, 0.25)
+        love.graphics.circle("fill", b.x, b.y, b.radius)
+        love.graphics.setColor(1, 0.9, 0.7)
+        love.graphics.circle("line", b.x, b.y, b.radius)
     end
 
     -- Enemies
@@ -788,27 +795,17 @@ function love.draw()
         if e.kind == "chaser" or e.kind == "mini" then
             love.graphics.setColor(e.kind == "mini" and {0.35, 1, 0.8} or {1, 0.3, 0.4})
             love.graphics.circle("fill", e.x, e.y, e.radius)
+        elseif e.kind == "orbiter" then
+            love.graphics.setColor(1, 0.65, 0.15)
+            love.graphics.polygon("fill", e.x, e.y - e.radius, e.x + e.radius, e.y, e.x, e.y + e.radius, e.x - e.radius, e.y)
         elseif e.kind == "splitter" then
             love.graphics.setColor(0.2, 0.95, 0.75)
             love.graphics.push()
             love.graphics.translate(e.x, e.y)
             love.graphics.rotate(e.spin)
             love.graphics.circle("fill", 0, 0, e.radius, 6)
-            love.graphics.setColor(0.07, 0.08, 0.12)
+            love.graphics.setColor(0.09, 0.1, 0.13)
             love.graphics.circle("fill", 0, 0, e.radius * 0.45, 6)
-            love.graphics.pop()
-        elseif e.kind == "sniper" then
-            if e.state == "aim" then
-                love.graphics.setColor(1, 0.3, 0.1, 0.55)
-                love.graphics.line(e.x, e.y, e.x + math.cos(e.angle) * 700, e.y + math.sin(e.angle) * 700)
-            end
-            love.graphics.setColor(1, 0.6, 0.15)
-            love.graphics.push()
-            love.graphics.translate(e.x, e.y)
-            love.graphics.rotate(e.angle)
-            love.graphics.rectangle("fill", -11, -11, 22, 22)
-            love.graphics.setColor(1, 0.95, 0.6)
-            love.graphics.circle("fill", 11, 0, 4)
             love.graphics.pop()
         elseif e.kind == "charger" then
             love.graphics.setColor(e.state == "windup" and {1, 0.9, 1} or {0.8, 0.3, 1})
@@ -830,30 +827,15 @@ function love.draw()
         love.graphics.rectangle("fill", ally.x - 14, ally.y + 16, (ally.life / 30) * 28, 3)
     end
 
-    -- Player & Orbiting Blades
+    -- Player & Charge Ring
     if state ~= "gameover" then
-        if player.orbs > 0 then
-            for o = 1, player.orbs do
-                local ang = player.orbAngle + (o / player.orbs) * math.pi * 2
-                local ox = player.x + math.cos(ang) * 48
-                local oy = player.y + math.sin(ang) * 48
-                love.graphics.setColor(1, 0.45, 0.95, 0.3)
-                love.graphics.circle("fill", ox, oy, 13)
-                love.graphics.setColor(1, 0.55, 1)
-                love.graphics.circle("fill", ox, oy, 7)
-            end
+        if player.charging then
+            local ratio = player.charge / player.maxCharge
+            love.graphics.setColor(0.35, 1, 0.95, 0.55)
+            love.graphics.circle("line", player.x, player.y, 95 + ratio * 95)
         end
 
-        -- Circular Dash Cooldown Gauge
-        if player.dashCooldown > 0 then
-            local pct = 1 - (player.dashCooldown / player.baseCooldown)
-            love.graphics.setColor(0.4, 1, 1, 0.55)
-            love.graphics.setLineWidth(2.5)
-            love.graphics.arc("line", "open", player.x, player.y, player.radius + 9, -math.pi / 2, -math.pi / 2 + pct * math.pi * 2)
-            love.graphics.setLineWidth(1)
-        end
-
-        love.graphics.setColor(0.4, 1, 1, 0.8)
+        love.graphics.setColor(0.4, 1, 1, 0.75)
         love.graphics.circle("fill", player.x + player.dirX * 22, player.y + player.dirY * 22, 3.5)
 
         for s = 1, player.shield do
@@ -872,14 +854,8 @@ function love.draw()
         love.graphics.print(p.text, p.x - 16, p.y)
     end
 
-    -- Impact Flash
-    love.graphics.origin()
-    if flashAlpha > 0 then
-        love.graphics.setColor(1, 1, 1, flashAlpha)
-        love.graphics.rectangle("fill", 0, 0, w, h)
-    end
-
     -- HUD
+    love.graphics.origin()
     love.graphics.setColor(1, 1, 1)
     love.graphics.print("Score: " .. score, 20, 20)
     love.graphics.setColor(0.7, 0.75, 0.85)
@@ -893,6 +869,7 @@ function love.draw()
         love.graphics.rectangle("fill", 20, 110, (comboTimer / 2.8) * 80, 4)
     end
 
+    -- Active Powerup Bars
     local buffY = 128
     if overdriveTimer > 0 then
         love.graphics.setColor(0.3, 0.95, 1)
@@ -914,28 +891,32 @@ function love.draw()
 
     -- Boss Health Bar
     if boss then
-        local bw = 280
+        local bw = 260
         love.graphics.setColor(0.2, 0.2, 0.25)
         love.graphics.rectangle("fill", (w - bw) / 2, 20, bw, 12)
-        love.graphics.setColor(boss.phase == 2 and {1, 0.1, 0.45} or {1, 0.25, 0.35})
+        love.graphics.setColor(boss.enraged and {1, 0.45, 0.15} or {1, 0.25, 0.35})
         love.graphics.rectangle("fill", (w - bw) / 2, 20, bw * (boss.hp / boss.maxHp), 12)
         love.graphics.setColor(1, 1, 1)
-        love.graphics.printf(boss.phase == 2 and "CORE WARDEN — ENRAGED" or "CORE WARDEN", 0, 36, w, "center")
+        love.graphics.printf(boss.enraged and "CORE WARDEN (ENRAGED)" or "CORE WARDEN", 0, 36, w, "center")
     end
 
-    -- Shop HUD
+    -- Shop HUD (clickable + hotkeys)
     if state == "play" then
-        local shopX = w - 245
+        local shopX = w - 235
         love.graphics.setColor(1, 1, 1, 0.6)
-        love.graphics.print("SHOP (Press 1 / 2 / 3 / 4)", shopX, 20)
-        love.graphics.setColor((coinCount >= costs.shield and player.shield < 2) and {0.3, 0.9, 1} or {0.45, 0.48, 0.55})
-        love.graphics.print(player.shield >= 2 and "[1] Shield (MAX)" or string.format("[1] Shield (%dc)", costs.shield), shopX, 42)
-        love.graphics.setColor((coinCount >= costs.upgrade and upgradeLevel < 4) and {0.4, 1, 0.6} or {0.45, 0.48, 0.55})
-        love.graphics.print(upgradeLevel >= 4 and "[2] Dash/Mag (MAX)" or string.format("[2] Dash/Mag Lv%d (%dc)", upgradeLevel + 1, costs.upgrade), shopX, 62)
-        love.graphics.setColor(coinCount >= costs.nova and {1, 0.85, 0.2} or {0.45, 0.48, 0.55})
-        love.graphics.print(string.format("[3] Nova Blast (%dc)", costs.nova), shopX, 82)
-        love.graphics.setColor((coinCount >= costs.orb and player.orbs < 3) and {1, 0.45, 0.95} or {0.45, 0.48, 0.55})
-        love.graphics.print(player.orbs >= 3 and "[4] Blade Orb (MAX)" or string.format("[4] Blade Orb %d/3 (%dc)", player.orbs, costs.orb), shopX, 102)
+        love.graphics.print("SHOP (Click or 1-4)", shopX, 20)
+        local items = {
+            { slot = 1, can = coinCount >= costs.shield and player.shield < 2, col = {0.3, 0.9, 1}, label = player.shield >= 2 and "[1] Shield (MAX)" or string.format("[1] Shield (%dc)", costs.shield) },
+            { slot = 2, can = coinCount >= costs.upgrade and upgradeLevel < 4, col = {0.4, 1, 0.6}, label = upgradeLevel >= 4 and "[2] Dash/Mag (MAX)" or string.format("[2] Dash/Mag Lv%d (%dc)", upgradeLevel + 1, costs.upgrade) },
+            { slot = 3, can = coinCount >= costs.nova, col = {1, 0.85, 0.2}, label = string.format("[3] Nova Blast (%dc)", costs.nova) },
+            { slot = 4, can = coinCount >= costs.emp, col = {0.75, 0.45, 1}, label = string.format("[4] EMP Clear (%dc)", costs.emp) }
+        }
+        for idx, it in ipairs(items) do
+            local y = 22 + idx * 20
+            shopRects[it.slot] = { x = shopX - 4, y = y - 2, w = 225, h = 18 }
+            love.graphics.setColor(it.can and it.col or {0.45, 0.48, 0.55})
+            love.graphics.print(it.label, shopX, y)
+        end
     end
 
     if allyTextTimer > 0 and state == "play" then
@@ -948,9 +929,9 @@ function love.draw()
         love.graphics.setColor(0, 0, 0, 0.6)
         love.graphics.rectangle("fill", 0, 0, w, h)
         love.graphics.setColor(0.4, 1, 1)
-        love.graphics.printf("PULSE DASH: OVERCHARGED", 0, h / 2 - 70, w, "center")
+        love.graphics.printf("PULSE DASH", 0, h / 2 - 65, w, "center")
         love.graphics.setColor(1, 1, 1)
-        love.graphics.printf("WASD / Arrows: Move   |   SPACE: Dash\nDash into bullets to PARRY them back!\n1 / 2 / 3 / 4: Shop   |   ESC: Pause\n\nPress SPACE or ENTER to Start", 0, h / 2 - 25, w, "center")
+        love.graphics.printf("WASD / Arrows: Move   |   SPACE: Dash   |   Hold CTRL+SPACE: Pulse Slam\n1-4 / Click Shop: Upgrades & EMP   |   ESC: Pause\n\nPress SPACE or Click to Start", 0, h / 2 - 20, w, "center")
     elseif state == "pause" then
         love.graphics.setColor(0, 0, 0, 0.6)
         love.graphics.rectangle("fill", 0, 0, w, h)
@@ -960,6 +941,6 @@ function love.draw()
         love.graphics.setColor(0, 0, 0, 0.6)
         love.graphics.rectangle("fill", 0, 0, w, h)
         love.graphics.setColor(1, 1, 1)
-        love.graphics.printf("GAME OVER  |  Score: " .. score .. "  |  Best: " .. highScore .. "\nPress R or SPACE to Restart", 0, h / 2 - 25, w, "center")
+        love.graphics.printf("GAME OVER  |  Score: " .. score .. "  |  Best: " .. highScore .. "\nPress R, SPACE, or Click to Restart", 0, h / 2 - 25, w, "center")
     end
 end
